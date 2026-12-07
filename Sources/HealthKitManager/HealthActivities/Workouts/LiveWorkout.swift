@@ -10,10 +10,12 @@ import HealthKit
 /// A workout recorded live on Apple Watch: it starts the session, collects heart rate and active energy while it runs,
 /// follows pause and resume, and ends by saving the workout to Health or discarding it.
 public final class LiveWorkout: NSObject, @unchecked Sendable {
-    /// The latest heart rate and the active energy so far.
+    /// The latest heart rate and the active energy so far, and from watchOS 27 the heart rate zone the system puts
+    /// that reading in, numbered from 1 as the Workout app shows it.
     public struct Metrics: Sendable, Equatable {
         public let heartRate: Int?
         public let activeCalories: Int?
+        public var heartRateZone: Int?
     }
 
     public private(set) var startedAt: Date?
@@ -23,6 +25,8 @@ public final class LiveWorkout: NSObject, @unchecked Sendable {
     private let onMetrics: @Sendable (Metrics) -> Void
     private var session: HKWorkoutSession?
     private var builder: HKLiveWorkoutBuilder?
+    /// The system's zone for the latest reading, from watchOS 27.
+    private var currentZone: Int?
 
     /// - Parameter onMetrics: Called with each new reading, on a background queue.
     public init(onMetrics: @escaping @Sendable (Metrics) -> Void) {
@@ -52,6 +56,7 @@ public final class LiveWorkout: NSObject, @unchecked Sendable {
         session.startActivity(with: start)
         try await builder.beginCollection(at: start)
         startedAt = start
+        currentZone = nil
         return start
     }
 
@@ -66,18 +71,35 @@ public final class LiveWorkout: NSObject, @unchecked Sendable {
     }
 
     /// Ends the workout: saved to Health, or dropped when `saving` is false.
-    public func end(saving: Bool) async throws {
-        guard let session, let builder else { return }
+    /// - Returns: From watchOS 27, the seconds the saved workout spent in each heart rate zone as the system counted
+    ///   them, by zone number from 1; `nil` before watchOS 27, for a discarded workout, or when Health has none.
+    @discardableResult
+    public func end(saving: Bool) async throws -> [Int: TimeInterval]? {
+        guard let session, let builder else { return nil }
         session.end()
         self.session = nil
         self.builder = nil
         startedAt = nil
         try await builder.endCollection(at: Date())
-        if saving {
-            try await builder.finishWorkout()
-        } else {
+        guard saving else {
             builder.discardWorkout()
+            return nil
         }
+        let workout = try await builder.finishWorkout()
+        guard #available(watchOS 27.0, *), let group = workout?.zoneGroup(for: HKQuantityType(.heartRate)) else { return nil }
+        return Self.secondsByZone(group)
+    }
+
+    /// The time in each zone by its number as people see it: 1 is the easiest.
+    @available(watchOS 27.0, *)
+    static func secondsByZone(_ group: HKWorkoutZoneGroup) -> [Int: TimeInterval] {
+        let offset = group.configuration.zones.contains { $0.index == 0 } ? 1 : 0
+        return Dictionary(group.zoneDurations.map { ($0.zone.index + offset, $0.duration) }, uniquingKeysWith: +)
+    }
+
+    @available(watchOS 27.0, *)
+    static func zoneNumber(_ zone: HKWorkoutZone, in configuration: HKWorkoutZoneConfiguration?) -> Int {
+        zone.index + ((configuration?.zones.contains { $0.index == 0 } ?? false) ? 1 : 0)
     }
 
     /// Ends a workout an earlier run of the app left open, which watchOS hands back after relaunching the app.
@@ -90,12 +112,24 @@ public final class LiveWorkout: NSObject, @unchecked Sendable {
 extension LiveWorkout: HKLiveWorkoutBuilderDelegate {
     public func workoutBuilderDidCollectEvent(_ workoutBuilder: HKLiveWorkoutBuilder) {}
 
+    /// From watchOS 27 the system places each heart rate reading in a zone; the zone goes out with the readings.
+    @available(watchOS 27.0, *)
+    public func workoutBuilder(_ workoutBuilder: HKLiveWorkoutBuilder, didUpdateWorkoutZone zoneUpdate: HKLiveWorkoutZoneUpdate) {
+        guard let zone = zoneUpdate.currentZoneDuration?.zone else { return }
+        let configuration = workoutBuilder.zoneGroup(for: HKQuantityType(.heartRate))?.configuration
+        currentZone = Self.zoneNumber(zone, in: configuration)
+    }
+
     public func workoutBuilder(_ workoutBuilder: HKLiveWorkoutBuilder, didCollectDataOf collectedTypes: Set<HKSampleType>) {
         let heartRate = workoutBuilder.statistics(for: HKQuantityType(.heartRate))?.mostRecentQuantity()?
             .doubleValue(for: HKUnit.count().unitDivided(by: .minute()))
         let calories = workoutBuilder.statistics(for: HKQuantityType(.activeEnergyBurned))?.sumQuantity()?
             .doubleValue(for: .kilocalorie())
-        onMetrics(Metrics(heartRate: heartRate.map { Int($0.rounded()) }, activeCalories: calories.map { Int($0.rounded()) }))
+        onMetrics(Metrics(
+            heartRate: heartRate.map { Int($0.rounded()) },
+            activeCalories: calories.map { Int($0.rounded()) },
+            heartRateZone: currentZone
+        ))
     }
 }
 #endif
