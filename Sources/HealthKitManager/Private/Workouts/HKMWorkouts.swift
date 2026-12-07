@@ -9,6 +9,36 @@ import Foundation
 import HealthKit
 
 internal extension HealthKitManager {
+
+    // MARK: - Workout Effort
+
+    /// The efforts Apple's Workout Effort scale accepts.
+    static let workoutEffortRange = 1...10
+
+    /// Relates `effort` to the most recent workout that started after `start`, as an `appleEffortScore` sample
+    /// spanning the workout.
+    @available(iOS 18.0, watchOS 11.0, *)
+    func relateWorkoutEffort(_ effort: Int, toLatestWorkoutStartedAfter start: Date) async throws -> Bool {
+        guard Self.workoutEffortRange.contains(effort) else {
+            throw Permission.Error.invalidParameters("Workout effort must be within 1...10, got \(effort)")
+        }
+        let effortType = HKQuantityType(.workoutEffortScore)
+        try await healthStore.requestAuthorization(toShare: [effortType], read: [HKObjectType.workoutType()])
+        let descriptor = HKSampleQueryDescriptor(
+            predicates: [.workout(HKQuery.predicateForSamples(withStart: start, end: nil))],
+            sortDescriptors: [SortDescriptor(\.endDate, order: .reverse)],
+            limit: 1
+        )
+        guard let workout = try await descriptor.result(for: healthStore).first else { return false }
+        let sample = HKQuantitySample(
+            type: effortType,
+            quantity: HKQuantity(unit: .appleEffortScore(), doubleValue: Double(effort)),
+            start: workout.startDate,
+            end: workout.endDate
+        )
+        try await healthStore.relateWorkoutEffortSample(sample, with: workout, activity: nil)
+        return true
+    }
     
     // MARK: - Observer Query for Background Delivery
     
