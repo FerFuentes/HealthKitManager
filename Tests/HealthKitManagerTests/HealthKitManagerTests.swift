@@ -122,4 +122,16 @@ struct HealthKitManagerTests {
         #expect(needPermissionError.errorDescription?.contains("Permission") == true)
         #expect(invalidParamsError.errorDescription?.contains("Test message") == true)
     }
+
+    // MARK: - Workout Effort Tests
+
+    @Test func workoutEffortOutsideAppleScaleIsRejected() async {
+        guard #available(iOS 18.0, watchOS 11.0, *) else { return }
+        for effort in [0, 11] {
+            await #expect(throws: Permission.Error.self) {
+                try await HealthKitManager.shared.relateWorkoutEffort(effort, toLatestWorkoutStartedAfter: Date())
+            }
+        }
+        #expect(HealthKitManager.workoutEffortRange == 1...10)
+    }
 }

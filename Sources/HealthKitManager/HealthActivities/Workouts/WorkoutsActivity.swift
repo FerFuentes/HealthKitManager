@@ -52,9 +52,25 @@ public protocol WorkoutsActivity {
     ///   - start: `true` to start observing, `false` to stop.
     ///   - completion: Called when workout data changes.
     func observeWorkoutsInBackground(_ start: Bool, completion: @escaping @Sendable (Result<WorkoutData?, Error>) -> Void)
+
+    /// Relates an effort on Apple's Workout Effort scale to the most recent workout that started after a date, so
+    /// the Fitness app shows it with that workout. Asks to write the effort and read workouts the first time.
+    /// - Parameters:
+    ///   - effort: The effort, from 1 (easy) to 10 (all out).
+    ///   - start: The earliest start of the workout to rate.
+    /// - Returns: `true` when a workout was found and the effort related to it; `false` when no such workout exists
+    ///   yet, as when a watch workout has not reached the phone.
+    /// - Throws: `Permission.Error.invalidParameters` for an effort outside 1...10.
+    @available(iOS 18.0, watchOS 11.0, *)
+    func relateWorkoutEffort(_ effort: Int, toLatestWorkoutStartedAfter start: Date) async throws -> Bool
 }
 
 extension WorkoutsActivity {
+
+    @available(iOS 18.0, watchOS 11.0, *)
+    public func relateWorkoutEffort(_ effort: Int, toLatestWorkoutStartedAfter start: Date) async throws -> Bool {
+        try await HealthKitManager.shared.relateWorkoutEffort(effort, toLatestWorkoutStartedAfter: start)
+    }
 
     public func getHKWorkoutForWalking(by date: Date) async throws -> [HKWorkout] {
         try await HealthKitManager.shared.getHKWorkoutForWalking(date: date)
