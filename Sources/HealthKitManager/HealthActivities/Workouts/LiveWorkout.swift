@@ -86,11 +86,18 @@ public final class LiveWorkout: NSObject, @unchecked Sendable {
             return nil
         }
         let workout = try await builder.finishWorkout()
+        #if compiler(>=6.4)
         guard #available(watchOS 27.0, *), let group = workout?.zoneGroup(for: HKQuantityType(.heartRate)) else { return nil }
         return Self.secondsByZone(group)
+        #else
+        _ = workout
+        return nil
+        #endif
     }
 
-    /// The time in each zone by its number as people see it: 1 is the easiest.
+    #if compiler(>=6.4)
+    /// The time in each zone by its number as people see it: 1 is the easiest. Workout zones exist from the
+    /// watchOS 27 SDK (Xcode 27, Swift 6.4); older toolchains build without them.
     @available(watchOS 27.0, *)
     static func secondsByZone(_ group: HKWorkoutZoneGroup) -> [Int: TimeInterval] {
         let offset = group.configuration.zones.contains { $0.index == 0 } ? 1 : 0
@@ -101,6 +108,7 @@ public final class LiveWorkout: NSObject, @unchecked Sendable {
     static func zoneNumber(_ zone: HKWorkoutZone, in configuration: HKWorkoutZoneConfiguration?) -> Int {
         zone.index + ((configuration?.zones.contains { $0.index == 0 } ?? false) ? 1 : 0)
     }
+    #endif
 
     /// Ends a workout an earlier run of the app left open, which watchOS hands back after relaunching the app.
     public static func endRecoveredWorkout() async {
@@ -112,6 +120,7 @@ public final class LiveWorkout: NSObject, @unchecked Sendable {
 extension LiveWorkout: HKLiveWorkoutBuilderDelegate {
     public func workoutBuilderDidCollectEvent(_ workoutBuilder: HKLiveWorkoutBuilder) {}
 
+    #if compiler(>=6.4)
     /// From watchOS 27 the system places each heart rate reading in a zone; the zone goes out with the readings.
     @available(watchOS 27.0, *)
     public func workoutBuilder(_ workoutBuilder: HKLiveWorkoutBuilder, didUpdateWorkoutZone zoneUpdate: HKLiveWorkoutZoneUpdate) {
@@ -119,6 +128,7 @@ extension LiveWorkout: HKLiveWorkoutBuilderDelegate {
         let configuration = workoutBuilder.zoneGroup(for: HKQuantityType(.heartRate))?.configuration
         currentZone = Self.zoneNumber(zone, in: configuration)
     }
+    #endif
 
     public func workoutBuilder(_ workoutBuilder: HKLiveWorkoutBuilder, didCollectDataOf collectedTypes: Set<HKSampleType>) {
         let heartRate = workoutBuilder.statistics(for: HKQuantityType(.heartRate))?.mostRecentQuantity()?
