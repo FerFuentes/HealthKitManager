@@ -176,6 +176,31 @@ let walkingWorkouts = try await healthService.getWorkoutsByType(
 let hkWorkouts = try await healthService.getAllHKWorkouts(date: Date())
 ```
 
+### Outdoor Runs (watchOS record, iOS and watchOS read)
+
+```swift
+// On Apple Watch: record an outdoor run with its route
+let run = LiveWorkout { metrics in
+    // metrics.distanceMeters, metrics.paceSecondsPerMeter, metrics.heartRate, metrics.heartRateZone
+}
+try await run.startOutdoorRun()
+try await run.addRouteLocations(locationsFromCoreLocation)   // the live builder attaches the route
+let splits = run.splits(every: RunDistanceUnit().meters)    // km or mi by locale
+try await run.end(saving: true)                             // saved as Running, outdoor, with its route
+
+// Anywhere: read a saved run back (any app's), through HealthRecords
+let locations = try await healthService.readRouteLocations(of: workout)
+let kmSplits = try await healthService.readSplits(of: workout, every: RunDistanceUnit.kilometers.meters)
+
+// Shared arithmetic
+let unit = RunDistanceUnit(locale: .current)                // .kilometers or .miles
+unit.paceText(secondsPerMeter: 0.307)                       // "5:07"
+var autoPause = RunAutoPause()                              // pauses after 10 s still, resumes on moving
+```
+
+Reading a route needs read access to `HKObjectType.workoutType()` as well as `HKSeriesType.workoutRoute()`:
+HealthKit throws if the route is requested without its workout type. `startOutdoorRun()` asks for both.
+
 ## Background Delivery
 
 HealthKitManager supports background delivery to receive updates when health data changes, even when your app is not running.
