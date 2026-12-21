@@ -60,18 +60,11 @@ public final class LiveWorkout: NSObject, @unchecked Sendable {
         return try await begin(type, isIndoor: isIndoor)
     }
 
-    /// Asks to save workouts with their routes and read heart rate, energy, distance and the date of birth (which
-    /// heart rate zones are worked out from before watchOS 27) the first time, then starts an outdoor run. Locations passed to `addRouteLocations(_:)` become the saved workout's route.
+    /// Starts an outdoor run without asking for access, which `OutdoorRunAccess` settles before the run. Locations
+    /// passed to `addRouteLocations(_:)` become the saved workout's route.
     /// - Returns: When the run started.
     @discardableResult
     public func startOutdoorRun() async throws -> Date {
-        try await healthStore.requestAuthorization(
-            toShare: [HKObjectType.workoutType(), HKSeriesType.workoutRoute()],
-            read: [
-                HKQuantityType(.heartRate), HKQuantityType(.activeEnergyBurned), HKQuantityType(.distanceWalkingRunning),
-                HKObjectType.workoutType(), HKSeriesType.workoutRoute(), HKCharacteristicType(.dateOfBirth)
-            ]
-        )
         let start = try await begin(.running, isIndoor: false)
         routeBuilder = builder?.seriesBuilder(for: HKSeriesType.workoutRoute()) as? HKWorkoutRouteBuilder
         return start

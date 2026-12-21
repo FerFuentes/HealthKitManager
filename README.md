@@ -179,7 +179,11 @@ let hkWorkouts = try await healthService.getAllHKWorkouts(date: Date())
 ### Outdoor Runs (watchOS record, iOS and watchOS read)
 
 ```swift
-// On Apple Watch: record an outdoor run with its route
+// On Apple Watch, when the member chooses a run: ask once, before any countdown
+let access = OutdoorRunAccess()
+guard try await access.requestIfNeeded() == .allowed else { return }   // .denied: say Settings › Health › Apps
+
+// Then record an outdoor run with its route; starting never asks
 let run = LiveWorkout { metrics in
     // metrics.distanceMeters, metrics.paceSecondsPerMeter, metrics.heartRate, metrics.heartRateZone
 }
@@ -188,7 +192,8 @@ try await run.addRouteLocations(locationsFromCoreLocation)   // the live builder
 let splits = run.splits(every: RunDistanceUnit().meters)    // km or mi by locale
 try await run.end(saving: true)                             // saved as Running, outdoor, with its route
 
-// Anywhere: read a saved run back (any app's), through HealthRecords
+// Anywhere: read a saved run back (any app's), through HealthRecords, asking to read when first opened
+try await OutdoorRunAccess().requestReadingIfNeeded()
 let locations = try await healthService.readRouteLocations(of: workout)
 let kmSplits = try await healthService.readSplits(of: workout, every: RunDistanceUnit.kilometers.meters)
 
@@ -199,7 +204,8 @@ var autoPause = RunAutoPause()                              // pauses after 10 s
 ```
 
 Reading a route needs read access to `HKObjectType.workoutType()` as well as `HKSeriesType.workoutRoute()`:
-HealthKit throws if the route is requested without its workout type. `startOutdoorRun()` asks for both.
+HealthKit throws if the route is requested without its workout type. `OutdoorRunAccess` asks for both, and only
+at the moment of use: `startOutdoorRun()` never asks, so no sheet can appear once a run is under way.
 
 ## Background Delivery
 
