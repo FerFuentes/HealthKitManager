@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import CoreLocation
 import HealthKit
 
 /// The order samples come back in.
@@ -76,6 +77,19 @@ public protocol HealthRecords {
     func saveFinishedWorkout(
         _ activityType: HKWorkoutActivityType, start: Date, end: Date, samples: [HKSample], metadata: [String: Any]
     ) async throws -> HKWorkout?
+
+    /// Reads the route a workout carries, from whichever app or device recorded it.
+    /// - Parameter workout: The workout whose route to read.
+    /// - Returns: Its locations, oldest first; empty when it has no route or reading routes was not allowed.
+    func readRouteLocations(of workout: HKWorkout) async throws -> [CLLocation]
+
+    /// Reads a workout's splits: from its route when it has one, else from the distance samples recorded with it.
+    /// Pauses are left out of each split's time.
+    /// - Parameters:
+    ///   - workout: The workout to split.
+    ///   - splitMeters: The length of one split, such as `RunDistanceUnit.kilometers.meters`.
+    /// - Returns: Each whole split, then the stretch after the last one; empty without a route or distances.
+    func readSplits(of workout: HKWorkout, every splitMeters: Double) async throws -> [RunSplit]
 }
 
 extension HealthRecords {
@@ -120,5 +134,13 @@ extension HealthRecords {
         try await HealthKitManager.shared.saveFinishedWorkout(
             activityType, start: start, end: end, samples: samples, metadata: metadata
         )
+    }
+
+    public func readRouteLocations(of workout: HKWorkout) async throws -> [CLLocation] {
+        try await HealthKitManager.shared.routeLocations(of: workout)
+    }
+
+    public func readSplits(of workout: HKWorkout, every splitMeters: Double) async throws -> [RunSplit] {
+        try await HealthKitManager.shared.splits(of: workout, every: splitMeters)
     }
 }

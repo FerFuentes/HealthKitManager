@@ -4,29 +4,43 @@
 //
 
 import Foundation
+import CoreLocation
 import HealthKit
 
 #if os(watchOS)
 /// A workout recorded live on Apple Watch: it starts the session, collects heart rate and active energy while it runs,
-/// follows pause and resume, and ends by saving the workout to Health or discarding it.
+/// follows pause and resume, and ends by saving the workout to Health or discarding it. An outdoor run also collects
+/// its distance and pace, and records the route it is fed so the saved workout carries it.
 public final class LiveWorkout: NSObject, @unchecked Sendable {
     /// The latest heart rate and the active energy so far, and from watchOS 27 the heart rate zone the system puts
-    /// that reading in, numbered from 1 as the Workout app shows it.
+    /// that reading in, numbered from 1 as the Workout app shows it. A run adds its distance so far, the active time
+    /// that distance took, and its current pace over the last half minute.
     public struct Metrics: Sendable, Equatable {
         public let heartRate: Int?
         public let activeCalories: Int?
         public var heartRateZone: Int?
+        public var distanceMeters: Double?
+        public var elapsedSeconds: TimeInterval?
+        public var paceSecondsPerMeter: Double?
     }
 
     public private(set) var startedAt: Date?
     public var isRunning: Bool { session != nil }
+    /// Whether the session is paused, by hand or by the run's auto-pause.
+    public var isPaused: Bool { session?.state == .paused }
+    /// The active time so far, pauses left out, as Health will save it.
+    public var elapsedTime: TimeInterval { builder?.elapsedTime ?? 0 }
 
     private let healthStore: HKHealthStore
     private let onMetrics: @Sendable (Metrics) -> Void
     private var session: HKWorkoutSession?
     private var builder: HKLiveWorkoutBuilder?
+    private var routeBuilder: HKWorkoutRouteBuilder?
+    private var hasRouteData = false
     /// The system's zone for the latest reading, from watchOS 27.
     private var currentZone: Int?
+    private let progressLock = NSLock()
+    private var progress: [RunProgressPoint] = []
 
     /// - Parameter onMetrics: Called with each new reading, on a background queue.
     public init(onMetrics: @escaping @Sendable (Metrics) -> Void) {
@@ -43,6 +57,40 @@ public final class LiveWorkout: NSObject, @unchecked Sendable {
             toShare: [HKObjectType.workoutType()],
             read: [HKQuantityType(.heartRate), HKQuantityType(.activeEnergyBurned)]
         )
+        return try await begin(type, isIndoor: isIndoor)
+    }
+
+    /// Starts an outdoor run without asking for access, which `OutdoorRunAccess` settles before the run. Locations
+    /// passed to `addRouteLocations(_:)` become the saved workout's route.
+    /// - Returns: When the run started.
+    @discardableResult
+    public func startOutdoorRun() async throws -> Date {
+        let start = try await begin(.running, isIndoor: false)
+        routeBuilder = builder?.seriesBuilder(for: HKSeriesType.workoutRoute()) as? HKWorkoutRouteBuilder
+        return start
+    }
+
+    /// Adds locations to the run's route, leaving out fixes too vague to draw (more than 50 m off) and any before
+    /// the run started. The live builder attaches the route when the workout is finished.
+    public func addRouteLocations(_ locations: [CLLocation]) async throws {
+        guard let routeBuilder, let startedAt else { return }
+        let usable = locations.filter {
+            $0.horizontalAccuracy >= 0 && $0.horizontalAccuracy <= Self.mostRouteInaccuracy && $0.timestamp >= startedAt
+        }
+        guard !usable.isEmpty else { return }
+        try await routeBuilder.insertRouteData(usable)
+        hasRouteData = true
+    }
+
+    /// The splits run so far, every `splitMeters`, with the stretch since the last whole one.
+    public func splits(every splitMeters: Double) -> [RunSplit] {
+        RunPace.splits(progressLock.withLock { progress }, splitMeters: splitMeters)
+    }
+
+    /// The most a route fix may be off, in metres, to be drawn.
+    static let mostRouteInaccuracy = 50.0
+
+    private func begin(_ type: Workouts, isIndoor: Bool) async throws -> Date {
         let configuration = HKWorkoutConfiguration()
         configuration.activityType = type.activityType
         configuration.locationType = isIndoor ? .indoor : .outdoor
@@ -52,6 +100,9 @@ public final class LiveWorkout: NSObject, @unchecked Sendable {
         builder.delegate = self
         self.session = session
         self.builder = builder
+        routeBuilder = nil
+        hasRouteData = false
+        progressLock.withLock { progress = [] }
         let start = Date()
         session.startActivity(with: start)
         try await builder.beginCollection(at: start)
@@ -80,7 +131,10 @@ public final class LiveWorkout: NSObject, @unchecked Sendable {
         self.session = nil
         self.builder = nil
         startedAt = nil
+        let routeBuilder = self.routeBuilder
+        self.routeBuilder = nil
         try await builder.endCollection(at: Date())
+        if !saving || !hasRouteData { routeBuilder?.discard() }
         guard saving else {
             builder.discardWorkout()
             return nil
@@ -135,11 +189,30 @@ extension LiveWorkout: HKLiveWorkoutBuilderDelegate {
             .doubleValue(for: HKUnit.count().unitDivided(by: .minute()))
         let calories = workoutBuilder.statistics(for: HKQuantityType(.activeEnergyBurned))?.sumQuantity()?
             .doubleValue(for: .kilocalorie())
+        let distance = workoutBuilder.statistics(for: HKQuantityType(.distanceWalkingRunning))?.sumQuantity()?
+            .doubleValue(for: .meter())
+        let elapsed = workoutBuilder.elapsedTime
+        let pace = distance.flatMap { record(RunProgressPoint(elapsed: elapsed, meters: $0)) }
         onMetrics(Metrics(
             heartRate: heartRate.map { Int($0.rounded()) },
             activeCalories: calories.map { Int($0.rounded()) },
-            heartRateZone: currentZone
+            heartRateZone: currentZone,
+            distanceMeters: distance,
+            elapsedSeconds: distance == nil ? nil : elapsed,
+            paceSecondsPerMeter: pace
         ))
+    }
+
+    /// Keeps the distance against active time for the splits and the current pace, and returns that pace. A
+    /// reading standing still is kept too, so the pace fades to none instead of freezing on the last stretch run.
+    private func record(_ point: RunProgressPoint) -> Double? {
+        progressLock.withLock {
+            if let last = progress.last, point.meters < last.meters || point.elapsed <= last.elapsed {
+                return RunPace.secondsPerMeter(progress)
+            }
+            progress.append(point)
+            return RunPace.secondsPerMeter(progress)
+        }
     }
 }
 #endif
