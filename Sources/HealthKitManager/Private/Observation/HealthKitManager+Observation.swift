@@ -55,7 +55,7 @@ internal extension HealthKitManager {
         read: @escaping @Sendable (Date) async throws -> Activity?
     ) -> HKObserverQuery {
         let query = HKObserverQuery(queryDescriptors: descriptors) { query, _, deliveryCompletionHandler, error in
-            nonisolated(unsafe) let acknowledgeDelivery = deliveryCompletionHandler
+            let acknowledgeDelivery = DeliveryAcknowledgement(deliveryCompletionHandler)
             let deliveredAt = Date()
 
             if let error = error {
@@ -86,5 +86,29 @@ internal extension HealthKitManager {
 
         healthStore.execute(query)
         return query
+    }
+}
+
+/// HealthKit's completion handler for one observer delivery, made sendable so the delivery
+/// can be acknowledged from the task that processes it.
+///
+/// `HKObserverQueryCompletionHandler` is not annotated `@Sendable`, so Swift 6 refuses to
+/// let a task capture it. HealthKit documents that the handler is called once, after the
+/// app has finished processing the update, and does not require any particular thread or
+/// queue for that call. Wrapping it here keeps that one guarantee in one place instead of
+/// relaxing concurrency checking for the whole closure.
+private struct DeliveryAcknowledgement: @unchecked Sendable {
+
+    /// The handler HealthKit passed with the delivery.
+    private let handler: HKObserverQueryCompletionHandler
+
+    /// Wraps the handler HealthKit passed with one delivery.
+    init(_ handler: @escaping HKObserverQueryCompletionHandler) {
+        self.handler = handler
+    }
+
+    /// Tells HealthKit the delivery has been processed.
+    func callAsFunction() {
+        handler()
     }
 }
