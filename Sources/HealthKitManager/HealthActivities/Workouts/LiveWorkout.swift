@@ -65,7 +65,17 @@ public final class LiveWorkout: NSObject, @unchecked Sendable {
     /// - Returns: When the run started.
     @discardableResult
     public func startOutdoorRun() async throws -> Date {
-        let start = try await begin(.running, isIndoor: false)
+        try await startOutdoorWorkout(.running)
+    }
+
+    /// Starts an outdoor workout of any type that records its route, such as `.hiking`, without asking for access,
+    /// which `OutdoorRunAccess` settles first (a hike needs the same access as a run). It records exactly as
+    /// ``startOutdoorRun()`` does: locations passed to ``addRouteLocations(_:)`` become the saved workout's route, and
+    /// distance, pace and splits follow walking and running distance.
+    /// - Returns: When the workout started.
+    @discardableResult
+    public func startOutdoorWorkout(_ type: Workouts) async throws -> Date {
+        let start = try await begin(type, isIndoor: false)
         routeBuilder = builder?.seriesBuilder(for: HKSeriesType.workoutRoute()) as? HKWorkoutRouteBuilder
         return start
     }
@@ -126,6 +136,18 @@ public final class LiveWorkout: NSObject, @unchecked Sendable {
     ///   them, by zone number from 1; `nil` before watchOS 27, for a discarded workout, or when Health has none.
     @discardableResult
     public func end(saving: Bool) async throws -> [Int: TimeInterval]? {
+        try await finish(saving: saving, metadata: [:])
+    }
+
+    /// Ends the workout like ``end(saving:)`` and, when saving, stores its climb and descent on the workout as
+    /// `HKMetadataKeyElevationAscended` and `HKMetadataKeyElevationDescended`, as a hike does.
+    /// - Returns: The same zone times as ``end(saving:)``.
+    @discardableResult
+    public func end(saving: Bool, elevation: WorkoutElevation) async throws -> [Int: TimeInterval]? {
+        try await finish(saving: saving, metadata: elevation.metadata)
+    }
+
+    private func finish(saving: Bool, metadata: [String: Any]) async throws -> [Int: TimeInterval]? {
         guard let session, let builder else { return nil }
         session.end()
         self.session = nil
@@ -139,6 +161,7 @@ public final class LiveWorkout: NSObject, @unchecked Sendable {
             builder.discardWorkout()
             return nil
         }
+        if !metadata.isEmpty { try await builder.addMetadata(metadata) }
         let workout = try await builder.finishWorkout()
         #if compiler(>=6.4)
         guard #available(watchOS 27.0, *), let group = workout?.zoneGroup(for: HKQuantityType(.heartRate)) else { return nil }

@@ -207,6 +207,27 @@ Reading a route needs read access to `HKObjectType.workoutType()` as well as `HK
 HealthKit throws if the route is requested without its workout type. `OutdoorRunAccess` asks for both, and only
 at the moment of use: `startOutdoorRun()` never asks, so no sheet can appear once a run is under way.
 
+### Hikes (watchOS record, iOS and watchOS read)
+
+A hike records like an outdoor run, with the same access, and saves its climb and descent on the workout:
+
+```swift
+guard try await OutdoorRunAccess().requestIfNeeded() == .allowed else { return }
+
+let hike = LiveWorkout { metrics in /* distance, heart rate, energy, pace */ }
+try await hike.startOutdoorWorkout(.hiking)              // outdoor, with its route
+try await hike.addRouteLocations(fixes)
+
+var elevation = WorkoutElevation()                       // 3 m hysteresis ignores barometric noise
+elevation.record(altitude: reading.altitude)             // or WorkoutElevation(ascended:descended:)
+try await hike.end(saving: true, elevation: elevation)   // HKMetadataKeyElevationAscended / Descended
+
+WorkoutElevation(workout: savedWorkout)?.ascended        // read it back
+```
+
+`start(.hiking, isIndoor: false)` and `WatchWorkoutLauncher.start(.hiking, isIndoor: false)` already worked for hikes
+before 1.8.0; `startOutdoorWorkout(_:)` adds the route. See the DocC article *Recording a hike*.
+
 ## Background Delivery
 
 HealthKitManager supports background delivery to receive updates when health data changes, even when your app is not running.
